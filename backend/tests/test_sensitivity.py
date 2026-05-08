@@ -1,50 +1,42 @@
+from __future__ import annotations
+
+from app.domain.engines.inputs import normalize_input
 from app.domain.engines.sensitivity import generate_sensitivity
-from app.domain.models.schemas import ProjectInput
 
 
-def sample_input() -> ProjectInput:
-    return ProjectInput(
-        project_name="Sample Project",
-        capacity_kwh=1232,
-        pcs_kw=550,
-        annual_run_days=130,
-        first_year_run_days=345,
-        build_unit_cost_per_wh=1.66866964285714,
-        spread_price=4.0,
-        revenue_share_ratio=0.0,
-        enterprise_income_tax_rate=0.0,
-        discount_rate=0.07,
-        spread_income_tax_rate=0.0,
-        weighted_charge_price=0.24,
-        weighted_discharge_price=2.24,
-        pv_power_kw=100,
-        pv_tilt_degree=7,
-        latitude=6.59651,
-        longitude=3.34205,
-    )
+def test_generate_sensitivity_matrix_shapes_and_ranges(pakistan_sample_input) -> None:
+    result = generate_sensitivity(normalize_input(pakistan_sample_input))
+
+    assert result.irr_vs_consumption.x_values == [float(value) for value in range(25, 101, 5)]
+    assert result.irr_vs_consumption.y_values == [round(3.0 + 0.1 * step, 10) for step in range(19)]
+    assert len(result.irr_vs_consumption.values) == 19
+    assert len(result.irr_vs_consumption.values[0]) == 16
+
+    assert result.irr_vs_weighted_price.x_values == [round(1.0 + 0.1 * step, 10) for step in range(16)]
+    assert result.irr_vs_weighted_price.y_values == [round(6.5 + 0.1 * step, 10) for step in range(19)]
+    assert len(result.payback_vs_weighted_price.values) == 19
+    assert len(result.payback_vs_weighted_price.values[0]) == 16
 
 
-def test_generate_sensitivity_matrix_shapes() -> None:
-    result = generate_sensitivity(sample_input())
-    assert len(result.cost_vs_days.x_values) == 17
-    assert len(result.cost_vs_days.y_values) == 14
-    assert len(result.cost_vs_days.values) == 14
-    assert len(result.cost_vs_days.values[0]) == 17
-    assert len(result.spread_vs_days.x_values) == 17
-    assert len(result.spread_vs_days.y_values) == 12
+def test_generate_sensitivity_moves_in_expected_direction(pakistan_sample_input) -> None:
+    result = generate_sensitivity(normalize_input(pakistan_sample_input))
+
+    assert result.irr_vs_consumption.values[0][0] < result.irr_vs_consumption.values[-1][-1]
+    assert result.irr_vs_weighted_price.values[0][0] < result.irr_vs_weighted_price.values[-1][-1]
+    assert result.payback_vs_weighted_price.values[0][0] > result.payback_vs_weighted_price.values[-1][-1]
 
 
-def test_generate_sensitivity_keeps_expected_direction() -> None:
-    result = generate_sensitivity(sample_input())
-    assert result.cost_vs_days.values[0][0] > result.cost_vs_days.values[-1][-1]
-    assert result.spread_vs_days.values[-1][0] > result.spread_vs_days.values[0][-1]
+def test_generate_sensitivity_key_points_track_reference_workbook(pakistan_sample_input) -> None:
+    result = generate_sensitivity(normalize_input(pakistan_sample_input))
 
+    assert abs(result.irr_vs_consumption.values[0][0] - 17.232894980983526) < 0.1
+    assert abs(result.irr_vs_consumption.values[9][8] - 25.747529732066844) < 1.5
+    assert abs(result.irr_vs_consumption.values[-1][-1] - 27.408805216030996) < 0.1
 
-def test_generate_sensitivity_key_points_move_toward_excel_reference() -> None:
-    result = generate_sensitivity(sample_input())
-    assert abs(result.cost_vs_days.values[0][0] * 100 - 20.9493) < 4.0
-    assert abs(result.cost_vs_days.values[7][8] * 100 - 7.9692) < 2.0
-    assert abs(result.cost_vs_days.values[-1][-1] * 100 - (-1.9091)) < 1.0
-    assert abs(result.spread_vs_days.values[0][0] * 100 - 4.5617) < 1.0
-    assert abs(result.spread_vs_days.values[6][8] * 100 - 8.1283) < 1.5
-    assert abs(result.spread_vs_days.values[-1][-1] * 100 - 9.3247) < 1.0
+    assert abs(result.irr_vs_weighted_price.values[0][0] - 17.409151531665334) < 0.1
+    assert abs(result.irr_vs_weighted_price.values[9][8] - 29.15461689887035) < 0.1
+    assert abs(result.irr_vs_weighted_price.values[-1][-1] - 36.51391560943143) < 0.1
+
+    assert abs(result.payback_vs_weighted_price.values[0][0] - 5.342662454479306) < 0.1
+    assert abs(result.payback_vs_weighted_price.values[9][8] - 3.3561239285019164) < 0.1
+    assert abs(result.payback_vs_weighted_price.values[-1][-1] - 2.696354002414875) < 0.1

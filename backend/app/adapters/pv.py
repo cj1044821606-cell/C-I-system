@@ -5,17 +5,19 @@ import os
 import re
 import time
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Locator
 from playwright.sync_api import Page, sync_playwright
 
 from app.config import PLAYWRIGHT_BROWSERS_DIR, PLAYWRIGHT_CHROMIUM_PATH
-from app.domain.models.schemas import ImageArtifact, ProjectInput
+from app.domain.models.schemas import ImageArtifact, NormalizedProjectInput
 
 
 class PVAdapter:
-    def _map_url(self, project_input: ProjectInput) -> str:
+    def _map_url(self, project_input: NormalizedProjectInput) -> str:
         latitude = round(project_input.latitude, 5)
         longitude = round(project_input.longitude, 5)
         tilt = max(0, min(90, round(project_input.pv_tilt_degree)))
@@ -120,7 +122,7 @@ class PVAdapter:
             "hourly_heatmap": hourly_cards.nth(1),
         }
 
-    def capture_images(self, project_input: ProjectInput, pv_dir: Path) -> tuple[list[ImageArtifact], list[str], str]:
+    def _capture_images_impl(self, project_input: NormalizedProjectInput, pv_dir: Path) -> tuple[list[ImageArtifact], list[str], str]:
         pv_dir.mkdir(parents=True, exist_ok=True)
         diagnostics_dir = pv_dir / "_diagnostics"
         diagnostics_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +132,8 @@ class PVAdapter:
         max_attempts = 3
         last_error = "Unknown PV capture error."
 
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_DIR))
+        if PLAYWRIGHT_BROWSERS_DIR.exists():
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_DIR))
 
         with sync_playwright() as playwright:
             launch_kwargs = {"headless": True}
@@ -244,3 +247,23 @@ class PVAdapter:
         messages.append(f"PV capture failed after {max_attempts} attempts. Diagnostics saved to {diagnostics_dir}.")
         messages.append(f"Last PV error: {last_error}")
         return [], messages, "capture_failed"
+
+    def capture_images(self, project_input: NormalizedProjectInput, pv_dir: Path) -> tuple[list[ImageArtifact], list[str], str]:
+        result_queue: Queue[tuple[list[ImageArtifact], list[str], str] | Exception] = Queue(maxsize=1)
+
+        def worker() -> None:
+            try:
+                result_queue.put(self._capture_images_impl(project_input, pv_dir))
+            except Exception as exc:  # pragma: no cover - defensive wrapper
+                result_queue.put(exc)
+
+        thread = Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(timeout=150)
+        if thread.is_alive():
+            return [], ["PV 网页截图超过 150 秒，已跳过图片返回以保证主结果先完成。"], "capture_timeout"
+
+        result = result_queue.get()
+        if isinstance(result, Exception):
+            raise result
+        return result

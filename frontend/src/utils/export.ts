@@ -3,7 +3,8 @@ import JSZip from 'jszip'
 import { jsPDF } from 'jspdf'
 import * as XLSX from 'xlsx'
 
-import type { ComparisonEntry, DataTable, ImageArtifact, ReportOutputBundle, SensitivityMatrix, SummaryMetric } from '../types/api'
+import { resolveBackendUrl } from '../api/client'
+import type { ComparisonEntry, DataTable, ReportOutputBundle, SensitivityMatrix } from '../types/api'
 
 type Translate = (key: string) => string
 
@@ -26,6 +27,15 @@ function sanitizeFileName(value: string) {
     .replace(/\s+/g, '_')
 }
 
+function workbookSheetName(value: string) {
+  return sanitizeFileName(value).slice(0, 31) || 'Sheet1'
+}
+
+function resolveLabel(value: string, t: Translate) {
+  const translated = t(value)
+  return translated === value ? value : translated
+}
+
 function downloadBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -35,10 +45,6 @@ function downloadBlob(blob: Blob, fileName: string) {
   anchor.click()
   anchor.remove()
   URL.revokeObjectURL(url)
-}
-
-function workbookSheetName(value: string) {
-  return sanitizeFileName(value).slice(0, 31) || 'Sheet1'
 }
 
 function resolveElement(sectionId: string) {
@@ -66,32 +72,21 @@ async function waitForImages(element: HTMLElement) {
   )
 }
 
-async function captureSectionDataUrl(sectionId: string) {
+async function captureSectionBlob(sectionId: string) {
   const element = resolveElement(sectionId)
   await waitForImages(element)
-  return toPng(element, {
+  const dataUrl = await toPng(element, {
     cacheBust: true,
     pixelRatio: 2,
     backgroundColor: '#ffffff',
   })
-}
-
-async function captureSectionBlob(sectionId: string) {
-  const dataUrl = await captureSectionDataUrl(sectionId)
   const response = await fetch(dataUrl)
   return response.blob()
 }
 
-function metricRows(metrics: SummaryMetric[], t: Translate) {
-  return [
-    [t('table.item'), t('table.value'), t('table.unit')],
-    ...metrics.map((metric) => [t(metric.label_key), metric.value, metric.unit]),
-  ]
-}
-
 function tableRows(table: DataTable, t: Translate) {
   return [
-    table.columns.map((column) => t(`table.${column.key}`)),
+    table.columns.map((column) => resolveLabel(column.label_key, t)),
     ...table.rows.map((row) => table.columns.map((column) => row.values[column.key] ?? '')),
   ]
 }
@@ -99,10 +94,7 @@ function tableRows(table: DataTable, t: Translate) {
 function matrixRows(matrix: SensitivityMatrix) {
   return [
     [matrix.y_label, ...matrix.x_values],
-    ...matrix.y_values.map((rowLabel, rowIndex) => [
-      rowLabel,
-      ...matrix.values[rowIndex].map((value) => Number((value * 100).toFixed(4))),
-    ]),
+    ...matrix.y_values.map((rowLabel, rowIndex) => [rowLabel, ...matrix.values[rowIndex].map((value) => Number(value.toFixed(4)))]),
   ]
 }
 
@@ -142,13 +134,6 @@ function manifestRows(result: ReportOutputBundle) {
   ]
 }
 
-function pvRows(pvImages: ImageArtifact[]) {
-  return [
-    ['image_id', 'status', 'relative_path'],
-    ...pvImages.map((image) => [image.id, image.status, image.relative_path]),
-  ]
-}
-
 function workbookBlob(workbook: XLSX.WorkBook) {
   const output = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' })
   return new Blob([output], {
@@ -163,13 +148,13 @@ function addSheet(workbook: XLSX.WorkBook, rows: Array<Array<string | number>>, 
 
 export function exportDataTableAsExcel(table: DataTable, t: Translate, fileBaseName: string) {
   const workbook = XLSX.utils.book_new()
-  addSheet(workbook, tableRows(table, t), t(table.title_key))
+  addSheet(workbook, tableRows(table, t), resolveLabel(table.title_key, t))
   downloadBlob(workbookBlob(workbook), `${sanitizeFileName(fileBaseName)}.xlsx`)
 }
 
 export function exportMatrixAsExcel(matrix: SensitivityMatrix, t: Translate, fileBaseName: string) {
   const workbook = XLSX.utils.book_new()
-  addSheet(workbook, matrixRows(matrix), t(matrix.title_key))
+  addSheet(workbook, matrixRows(matrix), resolveLabel(matrix.title_key, t))
   downloadBlob(workbookBlob(workbook), `${sanitizeFileName(fileBaseName)}.xlsx`)
 }
 
@@ -181,39 +166,14 @@ export async function exportSectionAsImage(sectionId: string, fileBaseName: stri
 export async function exportResultBundleAsExcel(result: ReportOutputBundle, t: Translate, fileBaseName: string) {
   const workbook = XLSX.utils.book_new()
   addSheet(workbook, manifestRows(result), 'Manifest')
-  addSheet(workbook, metricRows(result.summary_metrics, t), 'Summary')
-  addSheet(workbook, tableRows(result.investment_summary_table, t), t(result.investment_summary_table.title_key))
-  addSheet(workbook, tableRows(result.discharge_revenue_table, t), t(result.discharge_revenue_table.title_key))
-  addSheet(workbook, matrixRows(result.sensitivity_matrix_cost_vs_days), t(result.sensitivity_matrix_cost_vs_days.title_key))
-  addSheet(workbook, matrixRows(result.sensitivity_matrix_spread_vs_days), t(result.sensitivity_matrix_spread_vs_days.title_key))
+  addSheet(workbook, tableRows(result.investment_summary_table, t), resolveLabel(result.investment_summary_table.title_key, t))
+  addSheet(workbook, tableRows(result.generation_revenue_table, t), resolveLabel(result.generation_revenue_table.title_key, t))
+  addSheet(workbook, matrixRows(result.sensitivity_irr_vs_consumption), resolveLabel(result.sensitivity_irr_vs_consumption.title_key, t))
+  addSheet(workbook, matrixRows(result.sensitivity_irr_vs_weighted_price), resolveLabel(result.sensitivity_irr_vs_weighted_price.title_key, t))
+  addSheet(workbook, matrixRows(result.sensitivity_payback_vs_weighted_price), resolveLabel(result.sensitivity_payback_vs_weighted_price.title_key, t))
   addSheet(workbook, artifactRows(result), 'Artifacts')
   addSheet(workbook, comparisonRows(result.comparison_report), 'Comparison')
-  addSheet(workbook, pvRows(result.pv_images), 'PV_Images')
   downloadBlob(workbookBlob(workbook), `${sanitizeFileName(fileBaseName)}.xlsx`)
-}
-
-async function addPdfImagePage(pdf: jsPDF, title: string, imageDataUrl: string) {
-  const pageWidth = pdf.internal.pageSize.getWidth()
-  const pageHeight = pdf.internal.pageSize.getHeight()
-  const margin = 28
-  pdf.addPage()
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(16)
-  pdf.text(title, margin, margin)
-
-  const image = new Image()
-  image.src = imageDataUrl
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve()
-    image.onerror = () => reject(new Error(`Failed to load image for ${title}`))
-  })
-
-  const availableWidth = pageWidth - margin * 2
-  const availableHeight = pageHeight - margin * 2 - 18
-  const scale = Math.min(availableWidth / image.width, availableHeight / image.height)
-  const width = image.width * scale
-  const height = image.height * scale
-  pdf.addImage(imageDataUrl, 'PNG', margin, margin + 12, width, height)
 }
 
 function ensurePdfSpace(pdf: jsPDF, currentY: number, neededHeight: number) {
@@ -265,17 +225,6 @@ function drawSimpleTable(pdf: jsPDF, headers: string[], rows: Array<Array<string
   return y + 8
 }
 
-async function imageUrlToDataUrl(url: string) {
-  const response = await fetch(url)
-  const blob = await response.blob()
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onloadend = () => resolve(String(reader.result))
-    reader.onerror = () => reject(new Error(`Failed to convert image: ${url}`))
-    reader.readAsDataURL(blob)
-  })
-}
-
 export async function exportResultBundleAsPdf(result: ReportOutputBundle, t: Translate, fileBaseName: string) {
   const pdf = new jsPDF({
     orientation: 'landscape',
@@ -286,7 +235,7 @@ export async function exportResultBundleAsPdf(result: ReportOutputBundle, t: Tra
   let currentY = 28
   pdf.setFont('helvetica', 'bold')
   pdf.setFontSize(18)
-  pdf.text('C&I Solution Delivery Report', 28, currentY)
+  pdf.text(result.version_manifest.version_name, 28, currentY)
   currentY += 24
 
   pdf.setFont('helvetica', 'normal')
@@ -300,104 +249,46 @@ export async function exportResultBundleAsPdf(result: ReportOutputBundle, t: Tra
   pdf.text(`Note: ${result.version_manifest.note || '-'}`, 28, currentY)
   currentY += 20
 
-  currentY = drawSectionTitle(pdf, 'Summary Metrics', currentY)
-  currentY = drawSimpleTable(
-    pdf,
-    metricRows(result.summary_metrics, t)[0].map(String),
-    metricRows(result.summary_metrics, t).slice(1),
-    currentY,
-  )
+  currentY = drawSectionTitle(pdf, resolveLabel(result.investment_summary_table.title_key, t), currentY)
+  currentY = drawSimpleTable(pdf, tableRows(result.investment_summary_table, t)[0].map(String), tableRows(result.investment_summary_table, t).slice(1), currentY)
 
-  currentY = drawSectionTitle(pdf, t(result.investment_summary_table.title_key), currentY)
-  currentY = drawSimpleTable(
-    pdf,
-    tableRows(result.investment_summary_table, t)[0].map(String),
-    tableRows(result.investment_summary_table, t).slice(1),
-    currentY,
-  )
+  currentY = drawSectionTitle(pdf, resolveLabel(result.generation_revenue_table.title_key, t), currentY)
+  currentY = drawSimpleTable(pdf, tableRows(result.generation_revenue_table, t)[0].map(String), tableRows(result.generation_revenue_table, t).slice(1), currentY)
 
-  currentY = drawSectionTitle(pdf, t(result.discharge_revenue_table.title_key), currentY)
-  currentY = drawSimpleTable(
-    pdf,
-    tableRows(result.discharge_revenue_table, t)[0].map(String),
-    tableRows(result.discharge_revenue_table, t).slice(1),
-    currentY,
-  )
+  currentY = drawSectionTitle(pdf, resolveLabel(result.sensitivity_irr_vs_consumption.title_key, t), currentY)
+  currentY = drawSimpleTable(pdf, matrixRows(result.sensitivity_irr_vs_consumption)[0].map(String), matrixRows(result.sensitivity_irr_vs_consumption).slice(1), currentY)
 
-  currentY = drawSectionTitle(pdf, t(result.sensitivity_matrix_cost_vs_days.title_key), currentY)
-  currentY = drawSimpleTable(
-    pdf,
-    matrixRows(result.sensitivity_matrix_cost_vs_days)[0].map(String),
-    matrixRows(result.sensitivity_matrix_cost_vs_days).slice(1),
-    currentY,
-  )
+  currentY = drawSectionTitle(pdf, resolveLabel(result.sensitivity_irr_vs_weighted_price.title_key, t), currentY)
+  currentY = drawSimpleTable(pdf, matrixRows(result.sensitivity_irr_vs_weighted_price)[0].map(String), matrixRows(result.sensitivity_irr_vs_weighted_price).slice(1), currentY)
 
-  currentY = drawSectionTitle(pdf, t(result.sensitivity_matrix_spread_vs_days.title_key), currentY)
-  currentY = drawSimpleTable(
-    pdf,
-    matrixRows(result.sensitivity_matrix_spread_vs_days)[0].map(String),
-    matrixRows(result.sensitivity_matrix_spread_vs_days).slice(1),
-    currentY,
-  )
+  currentY = drawSectionTitle(pdf, resolveLabel(result.sensitivity_payback_vs_weighted_price.title_key, t), currentY)
+  currentY = drawSimpleTable(pdf, matrixRows(result.sensitivity_payback_vs_weighted_price)[0].map(String), matrixRows(result.sensitivity_payback_vs_weighted_price).slice(1), currentY)
 
-  currentY = drawSectionTitle(pdf, 'Comparison Report', currentY)
-  drawSimpleTable(
-    pdf,
-    comparisonRows(result.comparison_report)[0].map(String),
-    comparisonRows(result.comparison_report).slice(1),
-    currentY,
-  )
-
-  for (const image of result.pv_images) {
-    const imageUrl =
-      image.path?.startsWith('http://') || image.path?.startsWith('https://')
-        ? image.path
-        : image.relative_path
-          ? `http://127.0.0.1:8000/runs/${image.relative_path.replaceAll('\\', '/')}`
-          : ''
-    if (!imageUrl) {
-      continue
-    }
-    const dataUrl = await imageUrlToDataUrl(imageUrl)
-    await addPdfImagePage(pdf, image.id, dataUrl)
-  }
+  currentY = drawSectionTitle(pdf, 'Comparison', currentY)
+  drawSimpleTable(pdf, comparisonRows(result.comparison_report)[0].map(String), comparisonRows(result.comparison_report).slice(1), currentY)
 
   pdf.save(`${sanitizeFileName(fileBaseName)}.pdf`)
 }
 
-async function addPvImages(zip: JSZip, pvImages: ImageArtifact[]) {
-  for (const image of pvImages) {
-    const url =
-      image.path?.startsWith('http://') || image.path?.startsWith('https://')
-        ? image.path
-        : image.relative_path
-          ? `http://127.0.0.1:8000/runs/${image.relative_path.replaceAll('\\', '/')}`
-          : ''
-    if (!url) {
-      continue
-    }
-    try {
-      const response = await fetch(url)
-      const blob = await response.blob()
-      zip.file(`pv/${sanitizeFileName(image.id)}.png`, blob)
-    } catch {
-      // Keep the rest of the archive exportable even if a single image fetch fails.
-    }
-  }
-}
-
-export async function exportPvImagesAsZip(pvImages: ImageArtifact[], fileBaseName: string) {
-  if (pvImages.length === 0) {
-    throw new Error('当前没有可导出的网页截图。')
+export async function exportPvImagesAsZip(result: ReportOutputBundle, fileBaseName: string) {
+  if (result.pv_images.length === 0) {
+    throw new Error('当前结果里没有 PV 图片可导出。')
   }
   const zip = new JSZip()
-  await addPvImages(zip, pvImages)
+  for (const image of result.pv_images) {
+    const response = await fetch(resolveBackendUrl(`/runs/${image.relative_path}`))
+    if (!response.ok) {
+      throw new Error(`读取 PV 图片失败: ${image.id}`)
+    }
+    const blob = await response.blob()
+    zip.file(`${sanitizeFileName(image.id)}.png`, blob)
+  }
   const archive = await zip.generateAsync({ type: 'blob' })
   downloadBlob(archive, `${sanitizeFileName(fileBaseName)}.zip`)
 }
 
 export async function exportResultBundleAsImages(
-  result: ReportOutputBundle,
+  _result: ReportOutputBundle,
   sections: ExportSection[],
   fileBaseName: string,
 ) {
@@ -406,7 +297,6 @@ export async function exportResultBundleAsImages(
     const blob = await captureSectionBlob(section.id)
     zip.file(`${sanitizeFileName(section.fileBaseName)}.png`, blob)
   }
-  await addPvImages(zip, result.pv_images)
   const archive = await zip.generateAsync({ type: 'blob' })
   downloadBlob(archive, `${sanitizeFileName(fileBaseName)}.zip`)
 }

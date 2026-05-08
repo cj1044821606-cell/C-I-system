@@ -83,7 +83,7 @@ export default function App() {
             {t('app.title')}
           </Title>
           <Text className="header-subtitle">
-            {project ? `${project.project_name} · ${project.project_id}` : 'Windows desktop-ready local workspace'}
+            {project ? `${project.project_name} · ${project.project_id}` : t('app.subtitle.empty')}
           </Text>
         </div>
         <Segmented

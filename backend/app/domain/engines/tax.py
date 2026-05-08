@@ -3,96 +3,83 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from app.domain.engines.cost import CostResult
-from app.domain.engines.depreciation import DepreciationResult
-from app.domain.engines.finance_utils import annual_interest_schedule
 from app.domain.engines.revenue import RevenueResult
-from app.domain.models.schemas import ProjectInput
+from app.domain.models.schemas import NormalizedProjectInput
 
 
 class TaxResult(BaseModel):
     annual_vat_wan: list[float]
     annual_surcharge_wan: list[float]
-    annual_stamp_tax_wan: list[float]
-    annual_capital_income_tax_wan: list[float]
-    annual_project_income_tax_wan: list[float]
-    annual_tax_wan: list[float]
-    total_tax_wan: float
-    total_surcharge_wan: float
+    annual_income_tax_wan: list[float]
+    annual_total_tax_wan: list[float]
     total_vat_wan: float
+    total_surcharge_wan: float
+    total_income_tax_wan: float
 
 
-def _loss_limited_tax_series(pre_tax_values: list[float], tax_rate: float) -> list[float]:
-    if tax_rate <= 0:
-        return [0.0 for _ in pre_tax_values]
-
-    cumulative_taxable = 0.0
-    result: list[float] = []
-    for pre_tax in pre_tax_values:
-        current_tax = pre_tax * tax_rate
-        cumulative_taxable = current_tax if cumulative_taxable > 0 else cumulative_taxable + current_tax
-        realized_tax = max(min(max(cumulative_taxable, 0.0), current_tax), 0.0)
-        result.append(round(realized_tax, 4))
-    return result
+def _income_tax_rate_for_year(project_input: NormalizedProjectInput, year: int) -> float:
+    if year <= 3:
+        return project_input.income_tax_rate_year_1_3
+    if year <= 6:
+        return project_input.income_tax_rate_year_4_6
+    return project_input.income_tax_rate_year_7_25
 
 
 def calculate_tax(
-    project_input: ProjectInput,
+    project_input: NormalizedProjectInput,
     revenue: RevenueResult,
     cost: CostResult,
-    depreciation: DepreciationResult,
+    annual_interest_wan: list[float],
+    annual_depreciation_wan: list[float],
 ) -> TaxResult:
-    annual_interest = annual_interest_schedule(
-        project_input.capacity_kwh * project_input.build_unit_cost_per_wh * 1000 / 10000 * project_input.loan_ratio,
-        project_input.loan_interest_rate,
-        project_input.loan_years,
-        total_years=len(revenue.yearly),
-    )
+    annual_vat_wan: list[float] = []
+    annual_surcharge_wan: list[float] = []
+    annual_income_tax_wan: list[float] = []
+    annual_total_tax_wan: list[float] = []
 
-    annual_vat: list[float] = []
-    annual_surcharge: list[float] = []
-    annual_stamp_tax: list[float] = []
+    carry_balance = 0.0
+    opening_input_vat = 0.0
+    for year_index, revenue_year in enumerate(revenue.yearly, start=1):
+        output_vat = revenue_year.output_vat_wan
+        input_vat = (
+            cost.annual_opex_wan_by_year[year_index - 1]
+            / 1.06
+            * project_input.advanced.input_vat_credit_factor
+        )
+        if year_index == 1:
+            input_vat += opening_input_vat
+        vat_net = output_vat - input_vat
+        carry_balance += vat_net
+        vat_payable = max(carry_balance, 0.0)
+        carry_balance = min(carry_balance, 0.0)
 
-    vat_credit_balance = 0.0
-    capital_pre_tax_values: list[float] = []
-    project_pre_tax_values: list[float] = []
+        surcharge_rate = (
+            project_input.advanced.urban_maintenance_tax_rate
+            + project_input.advanced.education_surcharge_rate
+            + project_input.advanced.local_education_surcharge_rate
+        )
+        surcharge_wan = vat_payable * surcharge_rate
+        total_profit_before_tax = (
+            revenue_year.revenue_no_tax_wan
+            - cost.annual_operating_cost_wan_by_year[year_index - 1]
+            - annual_interest_wan[year_index - 1]
+            - surcharge_wan
+            - annual_depreciation_wan[year_index - 1]
+        )
+        income_tax_wan = total_profit_before_tax * _income_tax_rate_for_year(project_input, year_index)
+        total_tax_wan = vat_payable + surcharge_wan + income_tax_wan
 
-    for idx, year in enumerate(revenue.yearly):
-        current_opex = cost.annual_opex_wan_by_year[idx]
-        current_insurance = cost.annual_insurance_wan_by_year[idx]
-        current_input_vat = ((current_opex + current_insurance) / 1.06) * 0.06 if current_opex or current_insurance else 0.0
-        vat_net = year.output_vat_wan - current_input_vat
-        vat_payable = max(vat_credit_balance + vat_net, 0.0)
-        vat_credit_balance = min(vat_credit_balance + vat_net, 0.0)
-
-        stamp_tax = year.revenue_no_tax_wan * 0.0003
-        surcharge = vat_payable * 0.12 + stamp_tax
-
-        operating_cost = cost.annual_operating_cost_wan_by_year[idx]
-        depreciation_cost = depreciation.yearly_depreciation_wan[idx]
-        capital_pre_tax = year.revenue_no_tax_wan - operating_cost - surcharge - annual_interest[idx] - depreciation_cost
-        project_pre_tax = year.revenue_no_tax_wan - operating_cost - surcharge - depreciation_cost
-
-        annual_vat.append(round(vat_payable, 4))
-        annual_stamp_tax.append(round(stamp_tax, 4))
-        annual_surcharge.append(round(surcharge, 4))
-        capital_pre_tax_values.append(capital_pre_tax)
-        project_pre_tax_values.append(project_pre_tax)
-
-    annual_capital_income_tax = _loss_limited_tax_series(capital_pre_tax_values, project_input.enterprise_income_tax_rate)
-    annual_project_income_tax = _loss_limited_tax_series(project_pre_tax_values, project_input.enterprise_income_tax_rate)
-    annual_tax = [
-        round(annual_vat[idx] + annual_surcharge[idx] + annual_project_income_tax[idx], 4)
-        for idx in range(len(annual_vat))
-    ]
+        annual_vat_wan.append(round(vat_payable, 12))
+        annual_surcharge_wan.append(round(surcharge_wan, 12))
+        annual_income_tax_wan.append(round(income_tax_wan, 12))
+        annual_total_tax_wan.append(round(total_tax_wan, 12))
 
     return TaxResult(
-        annual_vat_wan=annual_vat,
-        annual_surcharge_wan=annual_surcharge,
-        annual_stamp_tax_wan=annual_stamp_tax,
-        annual_capital_income_tax_wan=annual_capital_income_tax,
-        annual_project_income_tax_wan=annual_project_income_tax,
-        annual_tax_wan=annual_tax,
-        total_tax_wan=round(sum(annual_project_income_tax), 4),
-        total_surcharge_wan=round(sum(annual_surcharge), 4),
-        total_vat_wan=round(sum(annual_vat), 4),
+        annual_vat_wan=annual_vat_wan,
+        annual_surcharge_wan=annual_surcharge_wan,
+        annual_income_tax_wan=annual_income_tax_wan,
+        annual_total_tax_wan=annual_total_tax_wan,
+        total_vat_wan=round(sum(annual_vat_wan), 12),
+        total_surcharge_wan=round(sum(annual_surcharge_wan), 12),
+        total_income_tax_wan=round(sum(annual_income_tax_wan), 12),
     )

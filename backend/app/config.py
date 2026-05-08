@@ -26,6 +26,8 @@ PLAYWRIGHT_BROWSERS_DIR = WORKSPACE_DIR / "playwright-browsers"
 
 def _resolve_playwright_chromium_path() -> Path:
     candidates = [
+        Path.home() / "Library" / "Caches" / "ms-playwright" / "chromium-1217" / "chrome-mac-arm64" / "Google Chrome for Testing.app" / "Contents" / "MacOS" / "Google Chrome for Testing",
+        Path.home() / "Library" / "Caches" / "ms-playwright" / "chromium-1217" / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell",
         PLAYWRIGHT_BROWSERS_DIR / "chromium" / "chrome.exe",
         PLAYWRIGHT_BROWSERS_DIR / "chromium" / "chrome-win64" / "chrome.exe",
         PLAYWRIGHT_BROWSERS_DIR / "chromium" / "chrome-headless-shell.exe",
